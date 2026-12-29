@@ -1,68 +1,88 @@
 # IntelligentAssist
 
-A runnable, security-focused assistant prototype built with FastAPI and PostgreSQL. It includes JWT authentication, private persisted conversations, retrieval from bundled sample documents, allowlisted simulated actions, confirmation for support-ticket creation, request validation, prompt-injection checks, rate limiting, structured application logs, and a health endpoint.
+An offline-first FastAPI assistant prototype with PostgreSQL conversation history, JWT authentication and logout revocation, private demo orders, confirmed support tickets, prompt-injection checks, and document retrieval. It works without an AI API key or AWS account.
 
-The prototype intentionally uses deterministic intent routing and lexical document ranking instead of a hosted LLM or vector database. It needs no paid service or API key. Its integrations are local simulations; replace them with real services only after adding authorization, timeouts, audit controls, and secret management.
+The default assistant uses BM25 retrieval with Porter stemming and a source-cited extractive answer. An optional OpenAI-compatible chat-completions endpoint can improve response wording; if it is unset or unavailable, the offline answer is used. No model key is included in this repository.
 
-## Run with Docker Compose
+## Start locally with Docker
 
-1. Copy `.env.example` to `.env` and replace `JWT_SECRET` with a random value of at least 32 characters. For example, use `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
-2. Start PostgreSQL and the API with `docker compose up --build`.
-3. Open interactive API documentation at `http://localhost:8000/docs`; check `http://localhost:8000/health`.
+Requirements: Docker Desktop running and Docker Compose available in PowerShell.
 
-`compose.yaml` publishes only the API port. PostgreSQL persists data in a Docker volume. The example PostgreSQL password is for local development only; set `POSTGRES_PASSWORD` in `.env`. For an external database, set `DATABASE_URL` to its connection string.
+1. Copy `.env.example` to `.env` if you do not already have a local `.env`. Set `JWT_SECRET` to a random string of at least 32 characters and set a private `POSTGRES_PASSWORD`. Never commit `.env`.
+2. Start the API and PostgreSQL:
 
-## Run locally
+   ```powershell
+   docker compose up --build -d
+   ```
 
-Requires Python 3.12+ and PostgreSQL. Create a virtual environment, install development dependencies, configure `.env` with a reachable PostgreSQL URL and strong `JWT_SECRET`, then run:
+3. Check the API at `http://localhost:8000/health` and open interactive docs at `http://localhost:8000/docs`.
+4. Stop the containers with `docker compose down`. Data stays in the local `postgres_data` volume; to intentionally remove that local data, run `docker compose down --volumes`.
+
+PostgreSQL is not published to the host. The API is exposed at port 8000 for local development.
+
+## Demo account and sample orders
+
+Register `demo@example.com` with a password you choose (minimum 12 characters). At registration, sample orders `IA-1001` and `IA-1002` are assigned to that user. There is no shared or hard-coded demo password. Other accounts cannot list or retrieve these orders.
+
+Create a conversation and send `Track order IA-1001` or `Where is IA-1001?`. For the document question `How do I return a damaged item?`, the answer cites **Orders, delivery, and returns**. See the [7-minute video script](docs/demo-script.md) for the exact PowerShell demo commands, including the isolated API-failure scenario.
+
+## Optional model
+
+No model is configured by default. For a local Ollama OpenAI-compatible endpoint, add these settings to your untracked `.env` and restart the API:
+
+```dotenv
+LLM_BASE_URL=http://host.docker.internal:11434/v1
+LLM_MODEL=llama3.2
+LLM_API_KEY=
+LLM_TIMEOUT_SECONDS=20
+```
+
+For another OpenAI-compatible service, set its base URL, model, and `LLM_API_KEY` in `.env`. A model response only answers knowledge questions with retrieved source excerpts; it cannot execute API actions. The API falls back to its offline answer if the endpoint is not configured or is unavailable. Do not put a real key in source code, tests, screenshots, or GitHub.
+
+## Demo-only upstream failure
+
+The order adapter has a deterministic failure switch for the video. It is off by default and validated so it can only be enabled when `APP_ENV=demo`. For the local demo, set `$env:APP_ENV = "demo"` and `$env:DEMO_API_FAILURE = "true"` in PowerShell, then recreate the API with `docker compose up -d --force-recreate api`. Restore the switch with `$env:DEMO_API_FAILURE = "false"` and recreate the API. Production Compose explicitly sets `APP_ENV=production`; production configuration rejects the demo failure switch.
+
+## Run locally without Docker
+
+Requires Python 3.12+ and PostgreSQL. Create and activate a virtual environment, then install dependencies:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
-uvicorn app.main:app --reload
 ```
 
-For tests, pytest configures an isolated SQLite database automatically:
+Set `DATABASE_URL` and a strong `JWT_SECRET` in `.env`, then start `uvicorn app.main:app --reload`.
+
+## Tests
+
+The tests create a separate SQLite database and do not need PostgreSQL, a model, API credentials, or AWS:
 
 ```powershell
-pytest -q
+python -m pytest -q
 ```
 
-## API quick start
+## API and design
 
-All endpoints except `GET /health`, registration, login, and OpenAPI documentation require `Authorization: Bearer <access_token>`.
+- [API reference](docs/api.md) — routes, authorization, response behavior, and errors.
+- [Architecture diagram](docs/architecture.md) — implemented local request path and proposed AWS layout.
+- [Demo recording script](docs/demo-script.md) — timed seven-minute walkthrough.
+- FastAPI also serves generated OpenAPI at `/openapi.json` and interactive docs at `/docs`.
 
-```powershell
-$register = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/auth/register `
-  -ContentType application/json `
-  -Body '{"email":"demo@example.com","password":"a-secure-password"}'
-$headers = @{ Authorization = "Bearer $($register.access_token)" }
-$conversation = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/conversations `
-  -Headers $headers -ContentType application/json -Body '{"title":"Demo"}'
-$conversationId = $conversation.id
-Invoke-RestMethod -Method Post `
-  -Uri "http://localhost:8000/api/conversations/$conversationId/messages" `
-  -Headers $headers -ContentType application/json `
-  -Body '{"content":"What are your support hours?"}'
-```
+## CI/CD and deployment status
 
-See the [API reference](docs/api.md), OpenAPI UI for request and response schemas, and [the demonstration script](docs/demo-script.md) for the walkthrough.
+GitHub Actions uses current Node 24-compatible major versions for checkout, Python setup, and AWS credentials. CI runs compile checks and pytest, then builds the Docker image, starts it with PostgreSQL, and checks `/health`. AWS deployment is skipped unless the repository Actions variable `AWS_DEPLOY_ENABLED` is exactly `true`. To enable it, set that repository variable and configure the `production` GitHub environment with `AWS_DEPLOY_ROLE_ARN` as a secret and `AWS_REGION`, `AWS_DEPLOY_BUCKET`, and `AWS_EC2_INSTANCE_ID` as variables, then provision the resources shown in the architecture proposal.
 
-## CI/CD
+**AWS has not been deployed or provisioned.** The AWS diagram and Compose deployment file are proposals/configuration, not a live service.
 
-GitHub Actions runs compile and pytest checks on pull requests and pushes. The AWS deploy job is skipped unless the `production` GitHub environment variable `AWS_DEPLOY_ENABLED` is set to `true`, so CI succeeds without AWS infrastructure. To enable deployment, provision the AWS resources in [the architecture proposal](docs/architecture.md) and configure that environment with `AWS_DEPLOY_ROLE_ARN` as a secret and `AWS_REGION`, `AWS_DEPLOY_BUCKET`, and `AWS_EC2_INSTANCE_ID` as variables. The assumed role needs narrowly scoped S3 upload and Systems Manager send/read permissions; the EC2 instance role needs S3 download and Systems Manager permissions. Configure `/opt/intelligentassist/.env` on EC2 with `DATABASE_URL` pointing at private RDS (use `sslmode=require`) and a strong `JWT_SECRET` before the first deploy; the workflow uses `compose.aws.yaml` and never includes this environment file in the release bundle.
+## Security decisions and limitations
 
-## Security controls and limitations
-
-- Passwords use Argon2 hashing; signed JWTs expire and are checked on every protected request.
-- Conversation lookup and pending-action confirmation enforce user ownership; unknown and foreign resources return 404.
-- User-provided text is length-limited. A small rule-based detector blocks common prompt override and secret-exfiltration requests. This is a prototype filter, not a guarantee against prompt injection.
-- Only the explicit order lookup and ticket-creation routes are available. Ticket creation is staged, owner-scoped, single-use, and expires after 15 minutes; explicit confirmation is required.
-- A per-process in-memory IP rate limiter is suitable only for a single instance. Use a shared store and trusted-proxy configuration for multi-instance production. JWTs remain valid until expiry; immediate revocation and conversation-retention policies are not implemented.
-- Sample order and ticket integrations are simulated. Integration outages return HTTP 503; no external API keys are bundled.
-- `AUTO_CREATE_TABLES=true` is for the prototype. Use reviewed schema migrations and managed secret storage in deployment.
-
-## Technical decisions
-
-FastAPI supplies typed request validation and generated OpenAPI docs. PostgreSQL stores accounts and conversation history; SQLAlchemy keeps the persistence layer explicit. The sample RAG path uses a small lexical ranker to keep the prototype offline and reproducible. API actions are separately routed and do not let model output execute arbitrary tools. Docker Compose provides a one-command local PostgreSQL setup; CI runs compile and focused API/security tests. See [the architecture and AWS deployment proposal](docs/architecture.md).
+- Passwords use Argon2; expiring JWTs include unique IDs, and logout revokes the current token in PostgreSQL.
+- Conversations, orders, and tickets are scoped to their owning account. Order lookups for missing and foreign-owned IDs return the same generic response.
+- Ticket creation is allowlisted, requires confirmation, creates a unique database record, and pending confirmations are owner-scoped, single-use, and expire after 15 minutes.
+- Prompt-injection checks are heuristic, not a complete defense. Retrieved text is passed to an optional model as untrusted reference data; model output is cited but cannot invoke tools.
+- BM25/Porter retrieval and the fallback answer are local and deterministic. The bundled sample documents are read from the application image; no S3 document loader is implemented.
+- Sample orders and ticket actions are simulated. `DEMO_API_FAILURE` only simulates an order API outage and is disabled unless the app is explicitly in demo mode.
+- The rate limiter is in memory and per process. Production multi-instance deployments need a shared limiter and trusted-proxy configuration.
+- Prototype startup uses SQLAlchemy `create_all`; reviewed migrations, token-revocation cleanup/retention, and production-grade operational monitoring are not included.

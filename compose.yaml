@@ -18,9 +18,16 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://assistant:${POSTGRES_PASSWORD:-local-dev-only}@db:5432/intelligentassist}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      APP_ENV: ${APP_ENV:-development}
       JWT_EXPIRE_MINUTES: ${JWT_EXPIRE_MINUTES:-60}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-60}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      DEMO_ACCOUNT_EMAIL: ${DEMO_ACCOUNT_EMAIL:-demo@example.com}
+      DEMO_API_FAILURE: ${DEMO_API_FAILURE:-false}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-llama3.2}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-20}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     ports:
       - "8000:8000"

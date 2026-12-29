@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 class Credentials(BaseModel):
@@ -12,6 +12,23 @@ class Credentials(BaseModel):
 class UserOut(BaseModel):
     id: str
     email: EmailStr
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class OrderOut(BaseModel):
+    order_id: str
+    status: str
+    estimated_delivery: str | None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class TicketOut(BaseModel):
+    ticket_id: str
+    summary: str
+    status: str
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -38,6 +55,14 @@ class ConversationOut(BaseModel):
 
 class MessageCreate(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("content")
+    @classmethod
+    def reject_blank_content(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Message must contain non-whitespace characters.")
+        return stripped
 
 
 class MessageOut(BaseModel):

@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 test_db_path = os.path.join(tempfile.gettempdir(), f"intelligentassist-{uuid.uuid4().hex}.db")
 os.environ["DATABASE_URL"] = f"sqlite:///{test_db_path.replace(os.sep, '/')}"
 os.environ["JWT_SECRET"] = "test-secret-that-is-at-least-thirty-two-characters"
+os.environ["RATE_LIMIT_PER_MINUTE"] = "1000"
 os.environ["AUTO_CREATE_TABLES"] = "true"
 
 from app.config import get_settings

@@ -2,6 +2,7 @@ import json
 import logging
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -16,8 +17,15 @@ from sqlalchemy.orm import Session
 from app import integrations
 from app.assistant import AssistantIntegrationError, handle_message
 from app.config import get_settings
-from app.database import Base, engine, get_db
-from app.models import Conversation, Message, PendingAction, User
+from app.database import Base, SessionLocal, engine, get_db
+from app.models import (
+    Conversation,
+    Message,
+    PendingAction,
+    RevokedToken,
+    Ticket,
+    User,
+)
 from app.rate_limit import InMemoryRateLimiter
 from app.schemas import (
     ActionConfirm,
@@ -27,7 +35,9 @@ from app.schemas import (
     Credentials,
     MessageCreate,
     MessageOut,
+    OrderOut,
     TokenOut,
+    TicketOut,
     UserOut,
 )
 from app.security import create_access_token, decode_access_token, hash_password, verify_password
@@ -42,6 +52,13 @@ bearer = HTTPBearer(auto_error=False)
 async def lifespan(_: FastAPI):
     if settings.auto_create_tables:
         Base.metadata.create_all(bind=engine)
+    with SessionLocal() as db:
+        demo_user = db.scalar(
+            select(User).where(User.email == settings.demo_account_email.lower())
+        )
+        if demo_user is not None:
+            integrations.seed_demo_orders(db, demo_user.id)
+            db.commit()
     logger.info("application_started")
     yield
     logger.info("application_stopped")
@@ -63,20 +80,33 @@ app.add_middleware(
 )
 
 
-def current_user(
+@dataclass(frozen=True)
+class AuthenticatedSession:
+    user: User
+    token_id: str
+    expires_at: datetime
+
+
+def current_session(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
     db: Session = Depends(get_db),
-) -> User:
+) -> AuthenticatedSession:
     if credentials is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     try:
-        user_id = decode_access_token(credentials.credentials)
+        claims = decode_access_token(credentials.credentials)
     except jwt.InvalidTokenError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token") from exc
-    user = db.get(User, user_id)
+    if db.get(RevokedToken, claims.token_id) is not None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
+    user = db.get(User, claims.user_id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
-    return user
+    return AuthenticatedSession(user, claims.token_id, claims.expires_at)
+
+
+def current_user(session: AuthenticatedSession = Depends(current_session)) -> User:
+    return session.user
 
 
 @app.exception_handler(Exception)
@@ -99,6 +129,9 @@ def register(payload: Credentials, db: Session = Depends(get_db)):
     user = User(email=payload.email.lower(), password_hash=hash_password(payload.password))
     db.add(user)
     try:
+        db.flush()
+        if user.email == settings.demo_account_email.lower():
+            integrations.seed_demo_orders(db, user.id)
         db.commit()
     except IntegrityError as exc:
         db.rollback()
@@ -121,6 +154,22 @@ def login(payload: Credentials, db: Session = Depends(get_db)):
 @app.get("/api/auth/me", response_model=UserOut, tags=["auth"])
 def me(user: User = Depends(current_user)):
     return user
+
+
+@app.post("/api/auth/logout", tags=["auth"])
+def logout(
+    session: AuthenticatedSession = Depends(current_session),
+    db: Session = Depends(get_db),
+):
+    db.add(
+        RevokedToken(
+            token_id=session.token_id,
+            user_id=session.user.id,
+            expires_at=session.expires_at,
+        )
+    )
+    db.commit()
+    return {"status": "logged_out"}
 
 
 @app.post(
@@ -146,6 +195,22 @@ def list_conversations(db: Session = Depends(get_db), user: User = Depends(curre
     return list(
         db.scalars(
             select(Conversation).where(Conversation.user_id == user.id).order_by(Conversation.created_at.desc())
+        )
+    )
+
+
+@app.get("/api/orders", response_model=list[OrderOut], tags=["orders"])
+def list_orders(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    return integrations.list_orders(db, user.id)
+
+
+@app.get("/api/tickets", response_model=list[TicketOut], tags=["tickets"])
+def list_tickets(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    return list(
+        db.scalars(
+            select(Ticket)
+            .where(Ticket.user_id == user.id)
+            .order_by(Ticket.created_at.desc())
         )
     )
 
@@ -210,11 +275,24 @@ def confirm_action(
     if pending.action_type != "create_ticket":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported action.")
 
-    result = integrations.create_support_ticket(json.loads(pending.payload)["summary"], user.id)
+    ticket = Ticket(
+        ticket_id=f"TKT-{uuid.uuid4().hex.upper()}",
+        user_id=user.id,
+        conversation_id=pending.conversation_id,
+        summary=json.loads(pending.payload)["summary"],
+    )
+    db.add(ticket)
     pending.status = "confirmed"
     db.commit()
     logger.info("sensitive_action_confirmed user_id=%s action=%s", user.id, pending.action_type)
-    return {"status": "completed", "result": result}
+    return {
+        "status": "completed",
+        "result": {
+            "ticket_id": ticket.ticket_id,
+            "summary": ticket.summary,
+            "status": ticket.status,
+        },
+    }
 
 
 def _owned_conversation(db: Session, conversation_id: str, user_id: str) -> Conversation:

@@ -13,8 +13,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -22,17 +22,56 @@ jobs:
       - run: python -m compileall -q app tests
       - run: pytest -q
 
+  container-smoke:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image and check API with PostgreSQL
+        run: |
+          export JWT_SECRET="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          export POSTGRES_PASSWORD="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          cleanup() {
+            docker compose down --volumes --remove-orphans
+          }
+          trap cleanup EXIT
+          if ! docker compose up --build --detach; then
+            docker compose logs api db
+            exit 1
+          fi
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:8000/health; then
+              echo
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose ps
+          docker compose logs api db
+          exit 1
+
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.AWS_DEPLOY_ENABLED == 'true'
-    needs: test
+    needs: [test, container-smoke]
     runs-on: ubuntu-latest
     environment: production
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: actions/checkout@v7
+      - name: Validate AWS deployment configuration
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          AWS_DEPLOY_BUCKET: ${{ vars.AWS_DEPLOY_BUCKET }}
+          AWS_EC2_INSTANCE_ID: ${{ vars.AWS_EC2_INSTANCE_ID }}
+        run: |
+          test -n "$AWS_DEPLOY_ROLE_ARN" || { echo "Set AWS_DEPLOY_ROLE_ARN in the production environment secrets."; exit 1; }
+          test -n "$AWS_REGION" || { echo "Set AWS_REGION in the production environment variables."; exit 1; }
+          test -n "$AWS_DEPLOY_BUCKET" || { echo "Set AWS_DEPLOY_BUCKET in the production environment variables."; exit 1; }
+          test -n "$AWS_EC2_INSTANCE_ID" || { echo "Set AWS_EC2_INSTANCE_ID in the production environment variables."; exit 1; }
+      - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}

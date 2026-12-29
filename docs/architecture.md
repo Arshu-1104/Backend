@@ -1,33 +1,42 @@
-# Architecture
+# IntelligentAssist architecture
 
-## Prototype request path
+## Implemented prototype
 
 ```mermaid
 flowchart LR
-    Client[Client / API consumer] -->|HTTPS + JWT| API[FastAPI application]
-    API --> Auth[Argon2 password verification + JWT]
-    API --> Guard[Input validation, injection rules, rate limit]
-    Guard --> Assistant[Intent routing + lexical document retrieval]
-    Assistant --> Docs[Bundled sample Markdown documents]
-    Assistant --> Actions[Allowlisted simulated integrations]
-    Actions -->|Confirmation required| Confirm[Owner-scoped confirmation endpoint]
-    API --> DB[(PostgreSQL conversation store)]
+    Client[Client] -->|JWT| API[FastAPI]
+    API --> Auth[Argon2 login<br/>JWT issue, revoke, verify]
+    API --> Guard[Validation<br/>rate limit, injection checks]
+    Guard --> Intent[Deterministic intent routing]
+    Intent --> Orders[Owner-scoped order lookup]
+    Intent --> Tickets[Pending action<br/>explicit confirmation]
+    Intent --> RAG[BM25 + Porter stemming]
+    RAG --> Docs[Bundled Markdown documents]
+    RAG --> Answer[Optional OpenAI-compatible model<br/>offline cited fallback]
+    API --> DB[(PostgreSQL<br/>users, conversations, messages,<br/>orders, tickets, revoked tokens)]
+    Orders --> DB
+    Tickets --> DB
 ```
 
-## AWS deployment proposal
+Orders `IA-1001` and `IA-1002` are seeded for the user registered with `DEMO_ACCOUNT_EMAIL` (default `demo@example.com`). Order lookup filters by both order ID and authenticated user. Ticket confirmation persists a unique ticket ID, owner, conversation, summary, and status. Logout stores the JWT ID in the revoked-token table.
 
-This is a proposed deployment layout, not a provisioned AWS environment. The current prototype loads its sample Markdown documents from the application image; an S3 document loader would be added for the AWS deployment.
+The optional model uses a configured OpenAI-compatible chat-completions URL. Retrieved excerpts are labeled as untrusted reference data in the system instruction; model text cannot call actions. Without a configured or reachable model, the deterministic answer is built from the top BM25 excerpt and includes its source title.
+
+`DEMO_API_FAILURE` simulates an order API outage only when `APP_ENV=demo`; it defaults to off and production settings reject it. The implementation does not call a real order or ticket service.
+
+## Proposed AWS deployment (not deployed)
 
 ```mermaid
 flowchart TB
     User[Users] --> ALB[HTTPS Application Load Balancer]
-    ALB --> EC2[Private EC2 Auto Scaling group<br/>Dockerized FastAPI]
-    EC2 --> RDS[(Private Amazon RDS PostgreSQL)]
-    EC2 --> S3[(Private S3<br/>versioned knowledge documents)]
-    EC2 --> CW[CloudWatch Logs, metrics, alarms]
-    EC2 --> InstanceRole[EC2 IAM instance role<br/>least-privilege S3 + CloudWatch]
+    ALB --> EC2[Private EC2<br/>Dockerized FastAPI]
+    EC2 --> RDS[(Private RDS PostgreSQL)]
+    EC2 --> S3[(Private S3<br/>future document source)]
+    EC2 --> CW[CloudWatch logs and alarms]
     Secrets[AWS Secrets Manager] --> EC2
-    Deploy[GitHub Actions OIDC] --> DeployRole[IAM deploy role<br/>scoped S3 upload + SSM]
+    Deploy[GitHub Actions OIDC] --> Role[IAM deployment role<br/>scoped S3 and SSM]
 ```
 
-Use TLS at the load balancer, private subnets for EC2/RDS, security groups that only allow the API to reach PostgreSQL, encrypted RDS/S3 storage, S3 block-public-access, and short-lived GitHub OIDC credentials instead of static AWS keys. Store the JWT signing key and database password in Secrets Manager. Configure CloudWatch retention and alarms for elevated 5xx/429 rates, instance health, and database capacity. Deploy schema migrations as a controlled release step before rolling out application instances.
+This is a proposal, not provisioned AWS infrastructure. The current app reads sample Markdown documents from its image; an S3 document loader is not implemented. The workflow skips deployment unless the repository Actions variable `AWS_DEPLOY_ENABLED` equals `true`.
+
+For a real deployment, use TLS at the load balancer, private subnets and restrictive security groups, encrypted RDS/S3, S3 public-access blocks, a least-privilege EC2 instance role, GitHub OIDC, and Secrets Manager. Configure CloudWatch log retention and alarms. Replace `create_all` with reviewed migrations and the per-process in-memory rate limiter with a shared store before scaling.
