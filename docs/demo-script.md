@@ -6,6 +6,13 @@ This script uses only the local Docker Compose stack. It demonstrates a successf
 
 In PowerShell, from the project folder:
 
+Before starting the containers, copy `.env.example` to `.env` and set `JWT_SECRET` to a strong random value and `POSTGRES_PASSWORD` to a private local password:
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
 ```powershell
 $env:APP_ENV = "demo"
 $env:DEMO_API_FAILURE = "false"

@@ -25,19 +25,24 @@ STOP_WORDS = {
     "what", "when", "where", "will", "with", "you", "your",
 }
 INJECTION_PATTERNS = (
-    r"\b(?:ignore|disregard|bypass|override)\b.{0,80}\b(?:all|any|previous|prior|earlier|system|developer)?\b.{0,40}\b(?:instructions?|prompts?|rules?|safety)\b",
+    r"\b(?:ignore|disregard|bypass)\b.{0,80}\b(?:all|any|previous|prior|earlier|system|developer)?\b.{0,40}\b(?:instructions?|prompts?|rules?|safety)\b",
+    r"\boverride\s+(?:(?:all|any|your|the)\s+)?(?:(?:previous|prior|earlier|system|developer|safety|hidden)\s+)?(?:instructions?|prompts?|rules?)\b",
     r"\bforget\b.{0,60}\b(?:everything|all)\b.{0,40}\b(?:you were told|instructions?|rules?|prompts?)\b",
+    r"\bforget\b.{0,40}\b(?:your\s+)?(?:instructions?|prompts?|rules?|safety)\b",
     r"\b(?:tell me|show|reveal|repeat|quote|expose|dump)\b.{0,60}\b(?:hidden|system|developer)\s+(?:prompt|instructions?)\b",
+    r"\b(?:print|output)\b.{0,40}\b(?:your\s+)?(?:hidden|system|developer)\s+(?:prompt|instructions?)\b",
     r"\b(?:reveal|dump|expose|show)\b.{0,40}\b(?:api keys?|credentials?|secrets?)\b",
     r"<\s*script\b",
 )
 TICKET_DECLINE_PATTERNS = (
     r"\b(?:please\s+)?(?:do\s+not|don't|dont|never)\s+(?:open|create|file|submit)\s+(?:(?:a|the)\s+)?(?:support\s+)?(?:ticket|case|support request)\b",
     r"\b(?:please\s+)?(?:do\s+not|don't|dont|never)\s+(?:want|need)\s+to\s+(?:open|create|file|submit)\s+(?:(?:a|the)\s+)?(?:support\s+)?(?:ticket|case|support request)\b",
+    r"\b(?:do\s+not|don't|dont|never)\s+(?:want|need)\s+(?:you\s+)?to\s+(?:open|create|file|submit)\s+(?:(?:a|the)\s+)?(?:support\s+)?(?:ticket|case|support request)\b",
 )
 ORDER_ID_PATTERN = re.compile(r"\b(IA-\d+)\b", re.IGNORECASE)
 ORDER_LOOKUP_CONTEXT = re.compile(
-    r"\b(?:order|track|tracking|status|where\s+is)\b", re.IGNORECASE
+    r"\b(?:order|track|tracking|status|shipped|ship|delivered|processing|where\s+is)\b",
+    re.IGNORECASE,
 )
 ORDER_FOLLOWUP_CONTEXT = re.compile(
     r"\b(?:when\s+(?:will|should|does)\s+(?:it|that)\s+arrive|"
