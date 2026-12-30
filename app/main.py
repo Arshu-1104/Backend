@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -275,6 +275,18 @@ def confirm_action(
     if pending.action_type != "create_ticket":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported action.")
 
+    result = db.execute(
+        update(PendingAction)
+        .where(
+            PendingAction.id == str(action_id),
+            PendingAction.status == "pending",
+        )
+        .values(status="confirmed")
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Action is no longer pending.")
+
     ticket = Ticket(
         ticket_id=f"TKT-{uuid.uuid4().hex.upper()}",
         user_id=user.id,
@@ -282,7 +294,6 @@ def confirm_action(
         summary=json.loads(pending.payload)["summary"],
     )
     db.add(ticket)
-    pending.status = "confirmed"
     db.commit()
     logger.info("sensitive_action_confirmed user_id=%s action=%s", user.id, pending.action_type)
     return {

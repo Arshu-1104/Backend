@@ -24,7 +24,7 @@ PostgreSQL is not published to the host. The API is exposed at port 8000 for loc
 
 Register `demo@example.com` with a password you choose (minimum 12 characters). At registration, sample orders `IA-1001` and `IA-1002` are assigned to that user. There is no shared or hard-coded demo password. Other accounts cannot list or retrieve these orders.
 
-Create a conversation and send `Track order IA-1001` or `Where is IA-1001?`. For the document question `How do I return a damaged item?`, the answer cites **Orders, delivery, and returns**. See the [7-minute video script](docs/demo-script.md) for the exact PowerShell demo commands, including the isolated API-failure scenario.
+Create a conversation and send `Track order IA-1001` or `Where is IA-1001?`. For the document question `How do I return a damaged item?`, the answer cites **Orders, delivery, and returns**.
 
 ## Optional model
 
@@ -67,7 +67,6 @@ python -m pytest -q
 
 - [API reference](docs/api.md) — routes, authorization, response behavior, and errors.
 - [Architecture diagram](docs/architecture.md) — implemented local request path and proposed AWS layout.
-- [Demo recording script](docs/demo-script.md) — timed seven-minute walkthrough.
 - FastAPI also serves generated OpenAPI at `/openapi.json` and interactive docs at `/docs`.
 
 ## CI/CD and deployment status
@@ -79,8 +78,10 @@ GitHub Actions uses current Node 24-compatible major versions for checkout, Pyth
 ## Security decisions and limitations
 
 - Passwords use Argon2; expiring JWTs include unique IDs, and logout revokes the current token in PostgreSQL.
+- There is no per-account lockout; repeated password guesses are limited only by the per-IP rate limit.
 - Conversations, orders, and tickets are scoped to their owning account. Order lookups for missing and foreign-owned IDs return the same generic response.
 - Ticket creation is allowlisted, requires confirmation, creates a unique database record, and pending confirmations are owner-scoped, single-use, and expire after 15 minutes.
+- Order cancellation is not supported; "Cancel order IA-1002" currently returns the order status.
 - Prompt-injection checks are heuristic, not a complete defense. Retrieved text is passed to an optional model as untrusted reference data; model output is cited but cannot invoke tools.
 - BM25/Porter retrieval and the fallback answer are local and deterministic. The bundled sample documents are read from the application image; no S3 document loader is implemented.
 - Sample orders and ticket actions are simulated. `DEMO_API_FAILURE` only simulates an order API outage and is disabled unless the app is explicitly in demo mode.

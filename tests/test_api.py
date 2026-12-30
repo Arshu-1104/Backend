@@ -1,15 +1,21 @@
 import json
 import urllib.error
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from uuid import uuid4
 from unittest.mock import Mock
 
 import pytest
+from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app import assistant
 from app import integrations
 from app.config import Settings
 from app.database import SessionLocal
-from app.models import Ticket
+from app.main import confirm_action
+from app.models import PendingAction, Ticket, User
+from app.schemas import ActionConfirm
 
 
 def auth(token):
@@ -115,6 +121,47 @@ def test_sensitive_action_requires_owner_confirmation(client, register_user):
     assert denied.status_code == 404
 
 
+def test_ticket_followup_takes_precedence_over_order_lookup(client, register_user):
+    token, _ = register_user(email="demo@example.com")
+    conversation_id = new_conversation(client, token)
+
+    clarification = ask(client, token, conversation_id, "Open a ticket")
+    assert clarification.json()["action"] == {"status": "needs_clarification"}
+
+    followup = ask(
+        client, token, conversation_id, "My package for order IA-1002 arrived broken"
+    )
+    assert followup.status_code == 200
+    assert followup.json()["intent"] == "create_ticket"
+    assert followup.json()["action"]["status"] == "confirmation_required"
+
+    confirmed = client.post(
+        f"/api/actions/{followup.json()['action']['action_id']}/confirm",
+        headers=auth(token),
+        json={"confirm": True},
+    )
+    assert confirmed.status_code == 200
+    assert confirmed.json()["result"]["summary"] == (
+        "My package for order IA-1002 arrived broken"
+    )
+
+
+def test_ticket_description_after_colon(client, register_user):
+    token, _ = register_user()
+    conversation_id = new_conversation(client, token)
+
+    response = ask(
+        client,
+        token,
+        conversation_id,
+        "Open a ticket: my package arrived broken",
+    )
+
+    assert response.status_code == 200
+    assert response.json()["action"]["status"] == "confirmation_required"
+    assert "my package arrived broken" in response.json()["message"]["content"]
+
+
 def test_order_lookup_and_upstream_failure(client, register_user, monkeypatch):
     token, _ = register_user(email="demo@example.com")
     conversation_id = new_conversation(client, token)
@@ -144,6 +191,53 @@ def test_action_cannot_be_reused(client, register_user):
     endpoint = f"/api/actions/{action_id}/confirm"
     assert client.post(endpoint, headers=auth(token), json={"confirm": True}).status_code == 200
     assert client.post(endpoint, headers=auth(token), json={"confirm": True}).status_code == 409
+
+
+def test_confirm_action_returns_conflict_when_pending_update_loses_race():
+    action_uuid = uuid4()
+    action_id = str(action_uuid)
+    pending = PendingAction(
+        id=action_id,
+        user_id="user-id",
+        conversation_id="conversation-id",
+        action_type="create_ticket",
+        payload=json.dumps({"summary": "damaged delivery"}),
+        status="pending",
+        created_at=datetime.now(timezone.utc),
+    )
+
+    class LostRaceSession:
+        def __init__(self):
+            self.added = []
+            self.rolled_back = False
+
+        def get(self, model, _):
+            assert model is PendingAction
+            return pending
+
+        def execute(self, _):
+            return SimpleNamespace(rowcount=0)
+
+        def rollback(self):
+            self.rolled_back = True
+
+        def add(self, value):
+            self.added.append(value)
+
+    db = LostRaceSession()
+    user = User(id="user-id")
+
+    with pytest.raises(HTTPException) as error:
+        confirm_action(
+            action_id=action_uuid,
+            payload=ActionConfirm(confirm=True),
+            db=db,
+            user=user,
+        )
+
+    assert error.value.status_code == 409
+    assert db.rolled_back is True
+    assert db.added == []
 
 
 def test_health_endpoint(client):

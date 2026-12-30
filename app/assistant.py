@@ -54,6 +54,9 @@ TICKET_REQUEST = re.compile(
     r"\b(?:create|open|file|submit)\b.{0,40}\b(ticket|support request|case)\b",
     re.IGNORECASE,
 )
+TICKET_CLARIFICATION = (
+    "What should the support ticket be about? Please include a short description."
+)
 
 
 class AssistantIntegrationError(Exception):
@@ -232,6 +235,19 @@ def _ticket_declined(text: str) -> bool:
     return any(re.search(pattern, text, re.IGNORECASE) for pattern in TICKET_DECLINE_PATTERNS)
 
 
+def _is_ticket_followup(db: Session, conversation_id: str) -> bool:
+    previous_assistant_message = db.scalar(
+        select(Message.content)
+        .where(
+            Message.conversation_id == conversation_id,
+            Message.role == "assistant",
+        )
+        .order_by(Message.created_at.desc())
+        .limit(1)
+    )
+    return previous_assistant_message == TICKET_CLARIFICATION
+
+
 def handle_message(db: Session, conversation: Conversation, user_id: str, text: str) -> dict:
     user_message = _save_message(db, conversation.id, "user", text)
 
@@ -251,7 +267,12 @@ def handle_message(db: Session, conversation: Conversation, user_id: str, text: 
         action = None
         blocked = False
     else:
-        order_id = _order_id_from_context(db, conversation.id, user_message, text)
+        ticket_followup = _is_ticket_followup(db, conversation.id)
+        order_id = (
+            None
+            if ticket_followup
+            else _order_id_from_context(db, conversation.id, user_message, text)
+        )
         if order_id:
             intent = "lookup_order"
             sources = []
@@ -271,14 +292,23 @@ def handle_message(db: Session, conversation: Conversation, user_id: str, text: 
                 action = None
             except integrations.IntegrationUnavailable as exc:
                 raise AssistantIntegrationError("Order service is temporarily unavailable.") from exc
-        elif TICKET_REQUEST.search(text):
+        elif ticket_followup or TICKET_REQUEST.search(text):
             intent = "create_ticket"
             sources = []
-            summary_match = re.search(
-                r"\b(?:about|for|because|regarding)\s+(.+)$", text, re.IGNORECASE
+            summary_match = (
+                None
+                if ticket_followup
+                else re.search(
+                    r"(?:\b(?:about|for|because|regarding)\s+|:\s*)(.+)$",
+                    text,
+                    re.IGNORECASE,
+                )
             )
-            if not summary_match or len(summary_match.group(1).strip()) < 8:
-                response_text = "What should the support ticket be about? Please include a short description."
+            summary = text.strip() if ticket_followup else (
+                summary_match.group(1).strip() if summary_match else ""
+            )
+            if not ticket_followup and len(summary) < 8:
+                response_text = TICKET_CLARIFICATION
                 action = {"status": "needs_clarification"}
             else:
                 pending = PendingAction(
@@ -286,11 +316,11 @@ def handle_message(db: Session, conversation: Conversation, user_id: str, text: 
                     user_id=user_id,
                     conversation_id=conversation.id,
                     action_type="create_ticket",
-                    payload=json.dumps({"summary": summary_match.group(1).strip()}),
+                    payload=json.dumps({"summary": summary}),
                 )
                 db.add(pending)
                 response_text = (
-                    f"I’m ready to create a support ticket about “{summary_match.group(1).strip()}”. "
+                    f"I’m ready to create a support ticket about “{summary}”. "
                     "Please confirm using the action confirmation endpoint."
                 )
                 action = {"status": "confirmation_required", "action_id": pending.id}
